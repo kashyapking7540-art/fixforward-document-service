@@ -116,7 +116,7 @@ Requires a bearer JWT. Content type is `multipart/form-data`.
 |---|---|---|---|
 | `file` | Yes | File | File to upload |
 | `documentType` | Yes | Enum string | A value from `DocumentType` |
-| `productId` | No | UUID string | Optional product reference |
+| `productId` | No | UUID string | Optional product reference; Product Service verifies access for the authenticated customer |
 
 Do not submit `ownerId`; the service derives ownership from the authenticated JWT.
 
@@ -130,7 +130,7 @@ curl -X POST "http://localhost:8089/api/v1/documents" \
   -F "productId=22222222-2222-4222-8222-222222222222"
 ```
 
-The optional `productId` field can be omitted.
+The optional `productId` field can be omitted. When supplied, Document Service forwards the customer's bearer token to Product Service and verifies product access before storing the file or metadata. Ownership is never inferred from the submitted UUID alone.
 
 ### Success — 201 Created
 
@@ -162,7 +162,7 @@ All identifiers and values above are synthetic examples. The actual response con
 - The file signature/header must match the declared type.
 - The file must not exceed the configured per-type maximum.
 - File contents are written to private S3-compatible storage; metadata is persisted in PostgreSQL.
-- `productId` is stored as an optional reference. This upload flow does not call Product Service to validate product ownership.
+- `productId` is stored as an optional reference only after Product Service confirms the authenticated customer can access it. Product Service failures prevent the upload from proceeding.
 
 ### Relevant errors
 
@@ -170,7 +170,10 @@ All identifiers and values above are synthetic examples. The actual response con
 |---:|---|
 | 400 | Empty/missing file, missing filename, unsupported extension, missing/mismatched content type, invalid signature, or invalid document type |
 | 401 | Missing/invalid authentication or invalid authenticated user identity |
+| 404 | Product is missing or is not accessible to the authenticated customer |
 | 413 | File exceeds its configured per-type maximum |
+| 502 | Product Service rejected ownership verification or returned an invalid response |
+| 503 | Product Service is unavailable, or ownership verification cannot be completed |
 
 ---
 
