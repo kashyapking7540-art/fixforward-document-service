@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.fixforward.document.client.ProductServiceClient;
 import com.fixforward.document.dto.DocumentResponse;
 import com.fixforward.document.dto.DocumentUploadResponse;
 import com.fixforward.document.entity.Document;
@@ -36,40 +37,38 @@ public class DocumentController {
 
     private final DocumentUploadService documentUploadService;
     private final DocumentRetrievalService documentRetrievalService;
+    private final ProductServiceClient productServiceClient;
 
     public DocumentController(
             DocumentUploadService documentUploadService,
-            DocumentRetrievalService documentRetrievalService) {
-
+            DocumentRetrievalService documentRetrievalService,
+            ProductServiceClient productServiceClient) {
         this.documentUploadService = documentUploadService;
         this.documentRetrievalService = documentRetrievalService;
+        this.productServiceClient = productServiceClient;
     }
 
     @PostMapping(consumes = "multipart/form-data")
     public ResponseEntity<DocumentUploadResponse> uploadDocument(
             @RequestParam("file") MultipartFile file,
             @RequestParam("documentType") DocumentType documentType,
-            @RequestParam(value = "productId", required = false)
-                    UUID productId,
+            @RequestParam(value = "productId", required = false) UUID productId,
             @AuthenticationPrincipal Jwt jwt) throws IOException {
 
         UUID ownerId = authenticatedOwnerId(jwt);
 
-        Document document = documentUploadService.upload(
-                file,
-                documentType,
-                ownerId,
-                productId
-        );
+        // Verify the product before writing bytes to object storage or metadata to PostgreSQL.
+        if (productId != null) {
+            productServiceClient.verifyProductOwnership(productId, jwt.getTokenValue());
+        }
 
-        return ResponseEntity
-                .status(HttpStatus.CREATED)
-                .body(DocumentUploadResponse.from(document));
+        Document document = documentUploadService.upload(file, documentType, ownerId, productId);
+
+        return ResponseEntity.status(HttpStatus.CREATED).body(DocumentUploadResponse.from(document));
     }
 
     @GetMapping
-    public ResponseEntity<List<DocumentResponse>> getCustomerDocuments(
-            @AuthenticationPrincipal Jwt jwt) {
+    public ResponseEntity<List<DocumentResponse>> getCustomerDocuments(@AuthenticationPrincipal Jwt jwt) {
         UUID ownerId = authenticatedOwnerId(jwt);
         List<DocumentResponse> documents = documentRetrievalService.getDocuments(ownerId)
                 .stream().map(DocumentResponse::from).toList();
@@ -78,97 +77,54 @@ public class DocumentController {
 
     @GetMapping("/{documentId}")
     public ResponseEntity<DocumentResponse> getDocument(
-            @PathVariable UUID documentId,
-            @AuthenticationPrincipal Jwt jwt) {
-
+            @PathVariable UUID documentId, @AuthenticationPrincipal Jwt jwt) {
         UUID ownerId = authenticatedOwnerId(jwt);
-
-        Document document = documentRetrievalService.getDocument(
-                documentId,
-                ownerId
-        );
-
+        Document document = documentRetrievalService.getDocument(documentId, ownerId);
         return ResponseEntity.ok(DocumentResponse.from(document));
     }
 
     @GetMapping("/{documentId}/download")
     public ResponseEntity<InputStreamResource> downloadDocument(
-            @PathVariable UUID documentId,
-            @AuthenticationPrincipal Jwt jwt) {
-
+            @PathVariable UUID documentId, @AuthenticationPrincipal Jwt jwt) {
         UUID ownerId = authenticatedOwnerId(jwt);
-
-        DocumentDownload download =
-                documentRetrievalService.downloadDocument(
-                        documentId,
-                        ownerId
-                );
-
+        DocumentDownload download = documentRetrievalService.downloadDocument(documentId, ownerId);
         Document document = download.document();
 
         String filename = document.getOriginalFileName();
-
         if (filename == null || filename.isBlank()) {
             filename = "document";
         }
-
-        filename = filename.replaceAll(
-                "[\\\\/\\r\\n\\p{Cntrl}]",
-                "_"
-        );
+        filename = filename.replaceAll("[\\\\/\\r\\n\\p{Cntrl}]", "_");
 
         MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM;
-
         try {
-            mediaType = MediaType.parseMediaType(
-                    document.getContentType()
-            );
+            mediaType = MediaType.parseMediaType(document.getContentType());
         } catch (IllegalArgumentException ignored) {
             // Retain safe binary fallback.
         }
 
         HttpHeaders headers = new HttpHeaders();
-
         headers.setContentType(mediaType);
         headers.setContentLength(document.getFileSize());
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename(filename, StandardCharsets.UTF_8).build());
 
-        headers.setContentDisposition(
-                ContentDisposition.attachment()
-                        .filename(filename, StandardCharsets.UTF_8)
-                        .build()
-        );
-
-        return ResponseEntity.ok()
-                .headers(headers)
-                .body(new InputStreamResource(download.inputStream()));
+        return ResponseEntity.ok().headers(headers).body(new InputStreamResource(download.inputStream()));
     }
 
     private UUID authenticatedOwnerId(Jwt jwt) {
-
         try {
             if (jwt == null) {
-                throw new IllegalArgumentException(
-                        "JWT is missing"
-                );
+                throw new IllegalArgumentException("JWT is missing");
             }
-
             String userIdClaim = jwt.getClaimAsString("userId");
-
             if (userIdClaim == null || userIdClaim.isBlank()) {
-                throw new IllegalArgumentException(
-                        "JWT userId claim is missing"
-                );
+                throw new IllegalArgumentException("JWT userId claim is missing");
             }
-
             return UUID.fromString(userIdClaim);
-
         } catch (IllegalArgumentException exception) {
-
-            throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED,
-                    "Authenticated user ID is missing or invalid",
-                    exception
-            );
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,
+                    "Authenticated user ID is missing or invalid", exception);
         }
     }
 }

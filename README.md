@@ -25,6 +25,7 @@ The Document Service:
 
 - Lists the authenticated customer's documents using an owner-scoped metadata collection endpoint.
 - Accepts customer-authenticated document uploads.
+- Verifies an optional `productId` through Product Service with the customer's bearer token before storing the upload.
 - Validates supported extensions, declared content types, file signatures, and file sizes.
 - Stores file contents in private S3-compatible object storage.
 - Stores document metadata and workflow statuses in PostgreSQL.
@@ -289,10 +290,11 @@ The collection includes synthetic invoice and warranty fixtures, positive workfl
 - Document ownership is derived from the verified JWT `userId` claim; clients cannot supply or override it.
 - Metadata and downloads are owner-scoped.
 - File contents are stored in private S3-compatible storage. Storage keys are not public download URLs.
-- `productId` is an optional metadata reference; the upload flow does not call Product Service to validate product ownership.
+- When `productId` is supplied, Product Service verifies that the authenticated customer can access the product before any file bytes or metadata are stored.
+- A missing or inaccessible product rejects the upload; Product Service communication failures also fail the upload rather than accepting an unverified reference.
 - OCR text and AI structured extraction are persisted separately.
 - AI-extracted fields are not customer-approved until the confirmation endpoint succeeds.
 - Customer-approved values are stored separately from original OCR text and AI extraction JSON.
 - Confirmed values are not propagated into Product Passport by this service; that remains a separate integration responsibility.
 
-This documentation describes implemented behavior. It does not claim unimplemented API operations, Product Service ownership checks, production AI authentication, image publishing, or deployment capabilities.
+This documentation describes implemented behavior. It does not claim unimplemented API operations, production AI authentication, image publishing, or deployment capabilities.
